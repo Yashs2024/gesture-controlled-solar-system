@@ -1,0 +1,7 @@
+{
+  "name": "Gesture controlled solar system",
+  "description": "A gesture-controlled 3D voxel builder using Three.js and MediaPipe Hands. Use your hands to build in 3D space via your webcam.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}

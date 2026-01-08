@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { isTwoFingers, isFist, isPinching, isPointing } from '../utils/gestureUtils';
+import { isTwoFingers, isFist, isPinching, isPointing, isOpenPalm } from '../utils/gestureUtils';
 import { playBuildSound, playToolSwitchSound } from '../utils/audioUtils';
 import { PlanetConfig } from '../types';
 
@@ -16,14 +16,14 @@ interface Results {
 }
 
 const PLANETS: PlanetConfig[] = [
-    { name: 'Mercury', color: 0xA5A5A5, size: 0.4, distance: 4, speed: 4.1, temp: '167°C', composition: 'Terrestrial' },
-    { name: 'Venus', color: 0xFFC649, size: 0.9, distance: 6, speed: 1.6, temp: '464°C', composition: 'Terrestrial' },
-    { name: 'Earth', color: 0x00f3ff, size: 1, distance: 9, speed: 1, temp: '15°C', composition: 'Terrestrial' },
-    { name: 'Mars', color: 0xff0055, size: 0.5, distance: 12, speed: 0.5, temp: '-65°C', composition: 'Terrestrial' },
-    { name: 'Jupiter', color: 0xeaff00, size: 3.5, distance: 18, speed: 0.08, temp: '-110°C', composition: 'Gas Giant' },
-    { name: 'Saturn', color: 0xff0099, size: 3, distance: 26, speed: 0.03, hasRing: true, temp: '-140°C', composition: 'Gas Giant' },
-    { name: 'Uranus', color: 0x00ff41, size: 1.5, distance: 32, speed: 0.02, temp: '-195°C', composition: 'Ice Giant' },
-    { name: 'Neptune', color: 0x0000FF, size: 1.5, distance: 38, speed: 0.01, temp: '-200°C', composition: 'Ice Giant' },
+    { name: 'Mercury', color: 0x999999, size: 0.4, distance: 4, speed: 4.1, temp: '167°C', composition: 'Terrestrial' },
+    { name: 'Venus', color: 0xe3bb76, size: 0.9, distance: 6, speed: 1.6, temp: '464°C', composition: 'Terrestrial' },
+    { name: 'Earth', color: 0x2233ff, size: 1, distance: 9, speed: 1, temp: '15°C', composition: 'Terrestrial' },
+    { name: 'Mars', color: 0xdd4422, size: 0.5, distance: 12, speed: 0.5, temp: '-65°C', composition: 'Terrestrial' },
+    { name: 'Jupiter', color: 0xd8ca9d, size: 3.5, distance: 18, speed: 0.08, temp: '-110°C', composition: 'Gas Giant' },
+    { name: 'Saturn', color: 0xcfa574, size: 3, distance: 26, speed: 0.03, hasRing: true, temp: '-140°C', composition: 'Gas Giant' },
+    { name: 'Uranus', color: 0x99ffff, size: 1.5, distance: 32, speed: 0.02, temp: '-195°C', composition: 'Ice Giant' },
+    { name: 'Neptune', color: 0x3333ff, size: 1.5, distance: 38, speed: 0.01, temp: '-200°C', composition: 'Ice Giant' },
 ];
 
 export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
@@ -36,7 +36,16 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
   // Hover State
   const [hoveredPlanetName, setHoveredPlanetName] = useState<string | null>(null);
   const [cursorPos, setCursorPos] = useState<{x: number, y: number}>({ x: 0, y: 0 });
-  const [interactionMode, setInteractionMode] = useState<'idle' | 'orbit' | 'time' | 'zoom' | 'inspect'>('idle');
+  const [interactionMode, setInteractionMode] = useState<'idle' | 'orbit' | 'time' | 'zoom' | 'inspect' | 'light'>('idle');
+  
+  // Focus State
+  const [focusedPlanet, setFocusedPlanet] = useState<PlanetConfig | null>(null);
+  const [scanProgress, setScanProgress] = useState(0);
+
+  // Refs for animation loop to avoid stale state closures
+  const focusedPlanetRef = useRef<PlanetConfig | null>(null);
+  const hoverStartTimeRef = useRef<number>(0);
+  const lastHoveredRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!containerRef.current || !videoRef.current || !canvasRef.current) return;
@@ -53,30 +62,79 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.2;
+    renderer.toneMappingExposure = 1.0;
     containerRef.current.appendChild(renderer.domElement);
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
 
     // --- LIGHTING ---
-    const ambientLight = new THREE.AmbientLight(0x111111);
+    const ambientLight = new THREE.AmbientLight(0x333333);
     scene.add(ambientLight);
 
-    const sunLight = new THREE.PointLight(0xffffff, 2, 100);
+    const sunLight = new THREE.PointLight(0xffffff, 2.5, 150);
     sunLight.position.set(0, 0, 0);
     scene.add(sunLight);
     
-    const rimLight = new THREE.DirectionalLight(0xff0099, 0.8);
+    // Rim lights for aesthetic pop
+    const rimLight = new THREE.DirectionalLight(0xff0099, 0.5);
     rimLight.position.set(-50, 20, -50);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0x00f3ff, 0.8);
+    const fillLight = new THREE.DirectionalLight(0x00f3ff, 0.5);
     fillLight.position.set(50, -20, 50);
     scene.add(fillLight);
 
+    // --- GOD LIGHT (User Controlled) ---
+    const godLight = new THREE.SpotLight(0xffffff, 0, 100, Math.PI / 6, 0.3, 1);
+    godLight.position.set(0, 0, 0);
+    godLight.castShadow = false;
+    scene.add(godLight);
+    
+    const godLightTarget = new THREE.Object3D();
+    scene.add(godLightTarget);
+    godLight.target = godLightTarget;
+
+    // --- COMET SYSTEM ---
+    const cometGroup = new THREE.Group();
+    scene.add(cometGroup);
+
+    // Comet Head
+    const cometHead = new THREE.Mesh(
+        new THREE.SphereGeometry(0.6, 16, 16),
+        new THREE.MeshBasicMaterial({ color: 0xffffff })
+    );
+    cometGroup.add(cometHead);
+    
+    // Comet Glow
+    const cometGlow = new THREE.Mesh(
+        new THREE.SphereGeometry(2, 16, 16),
+        new THREE.MeshBasicMaterial({ color: 0x00f3ff, transparent: true, opacity: 0.15, blending: THREE.AdditiveBlending })
+    );
+    cometGroup.add(cometGlow);
+
+    // Comet Tail
+    const cometTailGeo = new THREE.ConeGeometry(0.8, 20, 32, 1, true); 
+    // Align tail along -Z axis so it trails behind when looking at target
+    cometTailGeo.rotateX(Math.PI / 2); // Point faces +Z
+    cometTailGeo.translate(0, 0, -10); // Move so point is at 0 (head) and extends backwards
+    
+    const cometTail = new THREE.Mesh(
+        cometTailGeo,
+        new THREE.MeshBasicMaterial({ color: 0x00f3ff, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    cometGroup.add(cometTail);
+    
+    cometGroup.visible = false;
+    
+    let cometActive = false;
+    let cometElapsed = 0;
+    const cometDuration = 8; // seconds to cross system
+    const cometStart = new THREE.Vector3();
+    const cometEnd = new THREE.Vector3();
+
     // --- GALAXY BACKGROUND (Procedural) ---
-    const galaxyParticles = 3000;
+    const galaxyParticles = 4000;
     const galaxyGeo = new THREE.BufferGeometry();
     const galaxyPos = new Float32Array(galaxyParticles * 3);
     const galaxyColors = new Float32Array(galaxyParticles * 3);
@@ -90,11 +148,11 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
         const spinAngle = radius * 0.05;
         
         const randomX = Math.pow(Math.random(), 3) * (Math.random() < 0.5 ? 1 : -1) * 10;
-        const randomY = Math.pow(Math.random(), 3) * (Math.random() < 0.5 ? 1 : -1) * 10;
+        const randomY = (Math.random() - 0.5) * (100 - radius) * 0.2; 
         const randomZ = Math.pow(Math.random(), 3) * (Math.random() < 0.5 ? 1 : -1) * 10;
 
         const x = Math.cos(branchAngle + spinAngle) * radius + randomX;
-        const y = (Math.random() - 0.5) * (100 - radius) * 0.2; 
+        const y = randomY; 
         const z = Math.sin(branchAngle + spinAngle) * radius + randomZ;
 
         galaxyPos[i*3] = x;
@@ -110,7 +168,7 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     galaxyGeo.setAttribute('position', new THREE.BufferAttribute(galaxyPos, 3));
     galaxyGeo.setAttribute('color', new THREE.BufferAttribute(galaxyColors, 3));
     const galaxyMat = new THREE.PointsMaterial({ 
-        size: 0.4, 
+        size: 0.3, 
         vertexColors: true, 
         transparent: true, 
         opacity: 0.8,
@@ -123,28 +181,158 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     const solarSystem = new THREE.Group();
     scene.add(solarSystem);
 
-    const sunGeo = new THREE.SphereGeometry(2.5, 32, 32);
-    const sunMat = new THREE.MeshBasicMaterial({ color: 0xffaa00 });
+    // Enhanced Sun
+    const sunGeo = new THREE.SphereGeometry(2.5, 64, 64);
+    const sunMat = new THREE.MeshBasicMaterial({ color: 0xffdd00 });
     const sun = new THREE.Mesh(sunGeo, sunMat);
-    const sunGlowGeo = new THREE.SphereGeometry(3, 32, 32);
-    const sunGlowMat = new THREE.MeshBasicMaterial({ color: 0xffaa00, transparent: true, opacity: 0.3, side: THREE.BackSide });
+    
+    // Sun Outer Glow
+    const sunGlowGeo = new THREE.SphereGeometry(3.5, 64, 64);
+    const sunGlowMat = new THREE.MeshBasicMaterial({ 
+        color: 0xffaa00, 
+        transparent: true, 
+        opacity: 0.4, 
+        side: THREE.BackSide,
+        blending: THREE.AdditiveBlending
+    });
     const sunGlow = new THREE.Mesh(sunGlowGeo, sunGlowMat);
     sun.add(sunGlow);
+    
+    // Sun Inner Corona
+    const sunCoronaGeo = new THREE.SphereGeometry(2.8, 64, 64);
+    const sunCoronaMat = new THREE.MeshBasicMaterial({
+        color: 0xff8800,
+        transparent: true,
+        opacity: 0.6,
+        side: THREE.BackSide,
+        blending: THREE.AdditiveBlending
+    });
+    const sunCorona = new THREE.Mesh(sunCoronaGeo, sunCoronaMat);
+    sun.add(sunCorona);
+
     solarSystem.add(sun);
+
+    // --- ASTEROID BELT ---
+    // Between Mars (12) and Jupiter (18)
+    const asteroidCount = 1500;
+    const asteroidGeo = new THREE.IcosahedronGeometry(0.1, 0);
+    const asteroidMat = new THREE.MeshStandardMaterial({ 
+        color: 0x888888, 
+        roughness: 0.8, 
+        metalness: 0.2 
+    });
+    const asteroids = new THREE.InstancedMesh(asteroidGeo, asteroidMat, asteroidCount);
+    
+    const dummy = new THREE.Object3D();
+    for(let i=0; i<asteroidCount; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        // Distribute between 13 and 17
+        const distance = 13 + Math.random() * 4;
+        const height = (Math.random() - 0.5) * 1; // Slight vertical spread
+        
+        dummy.position.set(
+            Math.cos(angle) * distance,
+            height,
+            Math.sin(angle) * distance
+        );
+        
+        dummy.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+        const scale = 0.5 + Math.random() * 1.5;
+        dummy.scale.set(scale, scale, scale);
+        
+        dummy.updateMatrix();
+        asteroids.setMatrixAt(i, dummy.matrix);
+    }
+    solarSystem.add(asteroids);
 
     const planetMeshes: THREE.Mesh[] = [];
     const planetPivots: THREE.Group[] = [];
-    const originalScales: number[] = [];
+    
+    // Texture Generation Helper
+    const createPlanetTexture = (data: PlanetConfig) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 512;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+
+        const c = new THREE.Color(data.color);
+        
+        // Base color with gradient
+        const grd = ctx.createRadialGradient(256, 256, 100, 256, 256, 512);
+        grd.addColorStop(0, '#' + c.getHexString());
+        grd.addColorStop(1, '#' + c.clone().multiplyScalar(0.5).getHexString());
+        ctx.fillStyle = grd;
+        ctx.fillRect(0,0,512,512);
+
+        // Procedural Details
+        if (data.composition === 'Terrestrial') {
+            // Craters / Noise
+            for(let i=0; i<400; i++) {
+                const x = Math.random() * 512;
+                const y = Math.random() * 512;
+                const size = Math.random() * 10 + 2;
+                ctx.fillStyle = `rgba(0,0,0,${Math.random() * 0.15})`;
+                ctx.beginPath();
+                ctx.arc(x, y, size, 0, Math.PI*2);
+                ctx.fill();
+            }
+            if (data.name === 'Earth') {
+                // Continents (Green/Brown hints)
+                 for(let i=0; i<40; i++) {
+                    const x = Math.random() * 512;
+                    const y = Math.random() * 512;
+                    const size = Math.random() * 100 + 40;
+                    ctx.fillStyle = `rgba(50,150,50,${Math.random() * 0.4})`;
+                    ctx.beginPath();
+                    ctx.arc(x, y, size, 0, Math.PI*2);
+                    ctx.fill();
+                }
+                 // Cloud cover
+                 for(let i=0; i<60; i++) {
+                    const x = Math.random() * 512;
+                    const y = Math.random() * 512;
+                    const size = Math.random() * 60 + 20;
+                    ctx.fillStyle = `rgba(255,255,255,${Math.random() * 0.25})`;
+                    ctx.beginPath();
+                    ctx.arc(x, y, size, 0, Math.PI*2);
+                    ctx.fill();
+                }
+            }
+        } else {
+            // Gas/Ice Giants (Banding)
+            for(let i=0; i<512; i+=4) {
+                const opacity = Math.abs(Math.sin(i * 0.02 + Math.random()*0.1)) * 0.2;
+                ctx.fillStyle = `rgba(0,0,0,${opacity})`;
+                ctx.fillRect(0, i, 512, 4);
+                
+                // Thin light bands
+                if(i % 32 === 0) {
+                     ctx.fillStyle = `rgba(255,255,255,0.05)`;
+                     ctx.fillRect(0, i, 512, 2);
+                }
+            }
+            // Storms
+            if (data.name === 'Jupiter') {
+                 ctx.fillStyle = 'rgba(120,40,40,0.3)';
+                 ctx.beginPath();
+                 ctx.ellipse(350, 300, 70, 35, 0, 0, Math.PI*2);
+                 ctx.fill();
+            }
+        }
+        return new THREE.CanvasTexture(canvas);
+    };
 
     PLANETS.forEach((data, index) => {
+        // Orbit Path
         const orbitGeo = new THREE.BufferGeometry();
         const pts = [];
-        for(let i=0; i<=64; i++) {
-            const theta = (i/64) * Math.PI * 2;
+        for(let i=0; i<=128; i++) {
+            const theta = (i/128) * Math.PI * 2;
             pts.push(Math.cos(theta) * data.distance, 0, Math.sin(theta) * data.distance);
         }
         orbitGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-        const orbitMat = new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.3 });
+        const orbitMat = new THREE.LineBasicMaterial({ color: 0x444444, transparent: true, opacity: 0.2 });
         const orbit = new THREE.LineLoop(orbitGeo, orbitMat);
         orbit.rotation.x = Math.PI / 2; 
         solarSystem.add(orbit);
@@ -153,29 +341,68 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
         solarSystem.add(pivot);
         planetPivots.push(pivot);
 
-        const geometry = new THREE.SphereGeometry(data.size, 32, 32);
+        const geometry = new THREE.SphereGeometry(data.size, 64, 64);
+        const texture = createPlanetTexture(data);
+        
         const material = new THREE.MeshStandardMaterial({ 
-            color: data.color, 
-            roughness: 0.4,
-            metalness: 0.5,
+            map: texture,
+            color: 0xffffff, // White to let texture color show
+            roughness: data.composition === 'Terrestrial' ? 0.9 : 0.4,
+            metalness: data.name === 'Earth' ? 0.3 : 0.1,
             emissive: data.color,
-            emissiveIntensity: 0.2
+            emissiveIntensity: 0.05
         });
+        
         const planet = new THREE.Mesh(geometry, material);
         planet.position.set(data.distance, 0, 0);
         planet.userData = { name: data.name, index: index };
         
+        // Atmosphere for Earth & Venus
+        if (data.name === 'Earth' || data.name === 'Venus') {
+            const atmoGeo = new THREE.SphereGeometry(data.size * 1.15, 64, 64);
+            const atmoColor = data.name === 'Earth' ? 0x0088ff : 0xffaa00;
+            const atmoMat = new THREE.MeshBasicMaterial({
+                color: atmoColor,
+                transparent: true,
+                opacity: data.name === 'Venus' ? 0.3 : 0.15,
+                blending: THREE.AdditiveBlending,
+                side: THREE.FrontSide
+            });
+            const atmo = new THREE.Mesh(atmoGeo, atmoMat);
+            planet.add(atmo);
+        }
+
+        // Enhanced Rings (Saturn)
         if (data.hasRing) {
-            const ringGeo = new THREE.RingGeometry(data.size * 1.4, data.size * 2.2, 32);
-            const ringMat = new THREE.MeshBasicMaterial({ color: data.color, side: THREE.DoubleSide, transparent: true, opacity: 0.6 });
+            const ringGeo = new THREE.RingGeometry(data.size * 1.4, data.size * 2.5, 64);
+            const ringMat = new THREE.MeshStandardMaterial({ 
+                color: 0xcfa574, 
+                side: THREE.DoubleSide, 
+                transparent: true, 
+                opacity: 0.8,
+                roughness: 0.6,
+                metalness: 0.2
+            });
+            // Adjust UVs for texture if we had one, but simple geometry works well with high segments
             const ring = new THREE.Mesh(ringGeo, ringMat);
             ring.rotation.x = Math.PI / 2;
             planet.add(ring);
+            
+            // Inner faint ring
+            const innerRingGeo = new THREE.RingGeometry(data.size * 1.1, data.size * 1.35, 64);
+            const innerRingMat = new THREE.MeshBasicMaterial({
+                color: 0xcfa574,
+                side: THREE.DoubleSide,
+                transparent: true,
+                opacity: 0.3
+            });
+            const innerRing = new THREE.Mesh(innerRingGeo, innerRingMat);
+            innerRing.rotation.x = Math.PI / 2;
+            planet.add(innerRing);
         }
 
         pivot.add(planet);
         planetMeshes.push(planet);
-        originalScales.push(data.size);
     });
 
     // --- GESTURE STATE ---
@@ -193,6 +420,7 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     let isZoomingRef = false;
     let lastPinchY = 0;
     let isInspectingRef = false;
+    let isLightingRef = false;
 
     // --- MEDIAPIPE SETUP ---
     const Hands = (window as any).Hands;
@@ -267,6 +495,10 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
                 strokeColor = '#ffffff';
                 radius = 20;
                 lineWidth = 2;
+            } else if (isLightingRef) {
+                strokeColor = '#ffffff'; // White for light
+                radius = 25 + (pulse * 5);
+                lineWidth = 2;
             }
 
             ctx.strokeStyle = strokeColor;
@@ -282,11 +514,44 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
                 ctx.moveTo(x + radius + 5, y); ctx.lineTo(x + radius - 5, y);
                 ctx.stroke();
                 
+                // Progress Ring if scanning
+                const progress = (Date.now() - hoverStartTimeRef.current) / 1500;
+                if (hoverStartTimeRef.current > 0 && progress < 1 && !focusedPlanetRef.current) {
+                    ctx.beginPath();
+                    ctx.arc(x, y, radius + 8, -Math.PI / 2, (-Math.PI / 2) + (Math.PI * 2 * progress));
+                    ctx.strokeStyle = '#00f3ff';
+                    ctx.lineWidth = 4;
+                    ctx.stroke();
+                    
+                    setScanProgress(progress * 100);
+                } else {
+                    setScanProgress(0);
+                }
+
                 // Inner dot
                 ctx.fillStyle = '#00f3ff';
                 ctx.beginPath();
                 ctx.arc(x, y, 2, 0, Math.PI * 2);
                 ctx.fill();
+            } else if (isLightingRef) {
+                // God Light Cursor (Glowing Ring)
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = "white";
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+                
+                // Rays
+                ctx.beginPath();
+                for(let i=0; i<8; i++) {
+                   const angle = (Date.now() / 500) + (i * (Math.PI / 4));
+                   const rx = x + Math.cos(angle) * (radius + 10);
+                   const ry = y + Math.sin(angle) * (radius + 10);
+                   ctx.moveTo(x + Math.cos(angle) * radius, y + Math.sin(angle) * radius);
+                   ctx.lineTo(rx, ry);
+                }
+                ctx.stroke();
+
             } else {
                 // Standard Cursor
                 ctx.arc(x, y, radius, 0, Math.PI * 2);
@@ -319,6 +584,7 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
             else if (isControllingTimeRef) status = "TIME SCRUB";
             else if (isZoomingRef) status = "ZOOM LENS";
             else if (isInspectingRef) status = "INSPECT MODE";
+            else if (isLightingRef) status = "GOD LIGHT";
             
             ctx.fillText(status, x + 15, y - 15);
         }
@@ -355,6 +621,7 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     // --- ANIMATION LOOP ---
     const clock = new THREE.Clock();
     let currentHoverName: string | null = null;
+    const tempVec = new THREE.Vector3();
 
     const animate = () => {
       requestRef.current = requestAnimationFrame(animate);
@@ -363,6 +630,57 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
 
       // Environment Rotation
       galaxy.rotation.y = time * 0.01;
+      
+      // Animate Sun Glow
+      if (sunGlow) {
+          const scale = 1 + Math.sin(time * 2) * 0.02;
+          sunGlow.scale.set(scale, scale, scale);
+      }
+      
+      // Animate Asteroids
+      if (asteroids) {
+          asteroids.rotation.y = time * 0.05 + (systemRotationOffset * 0.05);
+      }
+
+      // Animate Comet
+      if (!cometActive) {
+          // Trigger chance
+          if (Math.random() < 0.001) { 
+             cometActive = true;
+             cometElapsed = 0;
+             cometGroup.visible = true;
+             
+             // Spawn random start position on a shell
+             const r = 100 + Math.random() * 50;
+             const theta = Math.random() * Math.PI * 2;
+             const phi = Math.acos((Math.random() * 2) - 1);
+             
+             cometStart.setFromSphericalCoords(r, phi, theta);
+             
+             // End point somewhat opposite
+             cometEnd.copy(cometStart).negate().add(new THREE.Vector3(
+                 (Math.random() - 0.5) * 80, 
+                 (Math.random() - 0.5) * 80, 
+                 (Math.random() - 0.5) * 80
+             ));
+          }
+      } else {
+          cometElapsed += delta;
+          const progress = cometElapsed / cometDuration;
+          
+          if (progress >= 1) {
+              cometActive = false;
+              cometGroup.visible = false;
+          } else {
+              cometGroup.position.lerpVectors(cometStart, cometEnd, progress);
+              cometGroup.lookAt(cometEnd);
+              
+              // Dynamic opacity/scale for effect
+              const fade = Math.sin(progress * Math.PI); // Fade in then out smoothly
+              (cometTail.material as THREE.MeshBasicMaterial).opacity = 0.1 * fade;
+              (cometGlow.material as THREE.MeshBasicMaterial).opacity = 0.2 * fade;
+          }
+      }
 
       // Interaction Logic
       if (handLandmarks) {
@@ -374,40 +692,63 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
 
         raycaster.setFromCamera(pointer, camera);
         
-        // We only check for intersections if we are inspecting to show the chart
+        // Check intersections
         const intersects = raycaster.intersectObjects(planetMeshes);
 
-        if (intersects.length > 0 && isInspectingRef) {
+        // Hover & Selection Logic
+        if (intersects.length > 0 && isInspectingRef && !focusedPlanetRef.current) {
             const hit = intersects[0].object as THREE.Mesh;
             const data = hit.userData;
             
-            const targetScale = originalScales[data.index] * 1.5;
-            hit.scale.lerp(new THREE.Vector3(1.5, 1.5, 1.5), 0.1);
-            const mat = hit.material as THREE.MeshStandardMaterial;
-            mat.emissiveIntensity = THREE.MathUtils.lerp(mat.emissiveIntensity, 0.8, 0.1);
-
             if (currentHoverName !== data.name) {
+                // New hover started
                 playToolSwitchSound();
                 currentHoverName = data.name;
                 setHoveredPlanetName(data.name);
-                document.body.style.cursor = 'help';
+                hoverStartTimeRef.current = Date.now();
+                lastHoveredRef.current = data.name;
+            } else if (lastHoveredRef.current === data.name) {
+                // Continuing hover - check dwell time
+                const dwellTime = Date.now() - hoverStartTimeRef.current;
+                if (dwellTime > 1500) { // 1.5s to select
+                    // Trigger Selection
+                    playBuildSound();
+                    const planetData = PLANETS[data.index];
+                    focusedPlanetRef.current = planetData;
+                    setFocusedPlanet(planetData);
+                }
             }
+
+            // Visual feedback
+            hit.scale.lerp(new THREE.Vector3(1.5, 1.5, 1.5), 0.1);
+            const mat = hit.material as THREE.MeshStandardMaterial;
+            mat.emissiveIntensity = THREE.MathUtils.lerp(mat.emissiveIntensity, 0.8, 0.1);
+            document.body.style.cursor = 'help';
+
         } else {
-            if (currentHoverName !== null) {
+            // Reset hover state if we lost intersection
+            if (currentHoverName !== null && !focusedPlanetRef.current) {
                 currentHoverName = null;
                 setHoveredPlanetName(null);
+                hoverStartTimeRef.current = 0;
+                lastHoveredRef.current = null;
                 document.body.style.cursor = 'default';
             }
         }
 
         // --- Gesture Control ---
         
-        // 1. Orbit (Fist)
+        // 1. Orbit (Fist) - Breaks Focus
         if (isFist(handLandmarks)) {
             if (!isOrbitingRef) {
                 isOrbitingRef = true;
                 setInteractionMode('orbit');
                 lastHandPos = { x: indexTip.x, y: indexTip.y };
+                // Break Focus
+                if (focusedPlanetRef.current) {
+                    focusedPlanetRef.current = null;
+                    setFocusedPlanet(null);
+                }
             } else {
                 const dx = indexTip.x - lastHandPos.x;
                 const dy = indexTip.y - lastHandPos.y;
@@ -418,6 +759,7 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
             isControllingTimeRef = false;
             isZoomingRef = false;
             isInspectingRef = false;
+            isLightingRef = false;
             document.body.style.cursor = 'grabbing';
         } 
         // 2. Time (Two Fingers)
@@ -435,15 +777,21 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
             isOrbitingRef = false;
             isZoomingRef = false;
             isInspectingRef = false;
+            isLightingRef = false;
             document.body.style.cursor = 'col-resize';
         }
-        // 3. Zoom (Pinch)
+        // 3. Zoom (Pinch) - Breaks Focus
         else if (isPinching(handLandmarks)) {
              if (!isZoomingRef) {
                 isZoomingRef = true;
                 setInteractionMode('zoom');
                 playToolSwitchSound();
                 lastPinchY = indexTip.y;
+                // Break Focus
+                if (focusedPlanetRef.current) {
+                    focusedPlanetRef.current = null;
+                    setFocusedPlanet(null);
+                }
             } else {
                 const dy = indexTip.y - lastPinchY;
                 const zoomSpeed = 80;
@@ -453,37 +801,69 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
             isOrbitingRef = false;
             isControllingTimeRef = false;
             isInspectingRef = false;
+            isLightingRef = false;
             document.body.style.cursor = 'ns-resize';
         }
-        // 4. Inspect (One Finger Pointing)
-        else if (isPointing(handLandmarks)) {
-            if (!isInspectingRef) {
-                isInspectingRef = true;
-                setInteractionMode('inspect');
-                // Don't play sound continuously
+        // 4. God Light (Open Palm) - NEW
+        else if (isOpenPalm(handLandmarks)) {
+            if (!isLightingRef) {
+                isLightingRef = true;
+                setInteractionMode('light');
+                playToolSwitchSound();
             }
             isOrbitingRef = false;
             isControllingTimeRef = false;
             isZoomingRef = false;
+            isInspectingRef = false;
+        }
+        // 5. Inspect (One Finger Pointing)
+        else if (isPointing(handLandmarks)) {
+            if (!isInspectingRef) {
+                isInspectingRef = true;
+                setInteractionMode('inspect');
+            }
+            isOrbitingRef = false;
+            isControllingTimeRef = false;
+            isZoomingRef = false;
+            isLightingRef = false;
         }
         else {
             isOrbitingRef = false;
             isControllingTimeRef = false;
             isZoomingRef = false;
             isInspectingRef = false;
+            isLightingRef = false;
             setInteractionMode('idle');
+            // If focused, cursor is default, else driven by hover logic
             if (!currentHoverName) document.body.style.cursor = 'default';
         }
       }
-
-      // Reset Planets if not hovered
-      planetMeshes.forEach((mesh, i) => {
-         if (mesh.userData.name !== currentHoverName) {
-             mesh.scale.lerp(new THREE.Vector3(1, 1, 1), 0.1);
-             const mat = mesh.material as THREE.MeshStandardMaterial;
-             mat.emissiveIntensity = THREE.MathUtils.lerp(mat.emissiveIntensity, 0.2, 0.1);
-         }
-      });
+      
+      // Update God Light
+      if (isLightingRef && handLandmarks) {
+         godLight.intensity = THREE.MathUtils.lerp(godLight.intensity, 80, 0.1);
+         const palm = handLandmarks[9]; // Middle finger MCP (palm center approximation)
+         
+         const ndcX = (1 - palm.x) * 2 - 1;
+         const ndcY = -palm.y * 2 + 1;
+         
+         // Position light "near" the camera
+         const vector = new THREE.Vector3(ndcX, ndcY, 0.5);
+         vector.unproject(camera);
+         const dir = vector.sub(camera.position).normalize();
+         const distance = 10;
+         const pos = camera.position.clone().add(dir.multiplyScalar(distance));
+         
+         godLight.position.copy(pos);
+         
+         // Aim the light along the ray from camera through cursor
+         raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+         const targetPos = raycaster.ray.at(50, new THREE.Vector3());
+         godLightTarget.position.copy(targetPos);
+         
+      } else {
+         godLight.intensity = THREE.MathUtils.lerp(godLight.intensity, 0, 0.1);
+      }
 
       // Update Planet Positions
       planetPivots.forEach((pivot, i) => {
@@ -494,12 +874,45 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
           const planet = planetMeshes[i];
           planet.rotation.y += delta;
       });
+      
+      // Reset planet scaling/emission if not hovered AND not focused
+      planetMeshes.forEach((mesh, i) => {
+         // Keep highlighted if it's the focused planet or the currently hovered one
+         const isHighlighted = (focusedPlanetRef.current?.name === mesh.userData.name) || (currentHoverName === mesh.userData.name);
+         
+         if (!isHighlighted) {
+             mesh.scale.lerp(new THREE.Vector3(1, 1, 1), 0.1);
+             const mat = mesh.material as THREE.MeshStandardMaterial;
+             mat.emissiveIntensity = THREE.MathUtils.lerp(mat.emissiveIntensity, 0.05, 0.1);
+         }
+      });
 
-      const cx = cameraRadius * Math.sin(cameraElevation) * Math.sin(cameraAngle);
-      const cy = cameraRadius * Math.cos(cameraElevation);
-      const cz = cameraRadius * Math.sin(cameraElevation) * Math.cos(cameraAngle);
-      camera.position.lerp(new THREE.Vector3(cx, cy, cz), 0.1);
-      camera.lookAt(0, 0, 0);
+      // Camera Control Logic
+      if (focusedPlanetRef.current) {
+          // Find the planet mesh and calculate world position
+          const idx = PLANETS.indexOf(focusedPlanetRef.current);
+          if (idx !== -1) {
+              const targetPlanet = planetMeshes[idx];
+              targetPlanet.getWorldPosition(tempVec);
+              
+              // Calculate a focus offset relative to the sun (0,0,0) to keep camera 'outside'
+              // Vector from Sun to Planet
+              const dir = tempVec.clone().normalize();
+              // Position camera 'behind' the planet relative to sun, and slightly up
+              // Distance of 5 units from planet surface roughly
+              const camTargetPos = tempVec.clone().add(dir.multiplyScalar(8)).add(new THREE.Vector3(0, 3, 0));
+              
+              camera.position.lerp(camTargetPos, 0.05);
+              camera.lookAt(tempVec);
+          }
+      } else {
+          // Standard Orbit/Zoom Control
+          const cx = cameraRadius * Math.sin(cameraElevation) * Math.sin(cameraAngle);
+          const cy = cameraRadius * Math.cos(cameraElevation);
+          const cz = cameraRadius * Math.sin(cameraElevation) * Math.cos(cameraAngle);
+          camera.position.lerp(new THREE.Vector3(cx, cy, cz), 0.1);
+          camera.lookAt(0, 0, 0);
+      }
 
       renderer.render(scene, camera);
     };
@@ -525,15 +938,60 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     };
   }, []); 
 
-  // Helper to get planet info for chart
+  // Helper to get planet info for chart (Hover)
   const activePlanet = hoveredPlanetName ? PLANETS.find(p => p.name === hoveredPlanetName) : null;
 
   return (
     <>
       <div ref={containerRef} className="absolute inset-0 z-0 bg-[#050510]" />
       
-      {/* Planetary Info Chart (Only in Inspect Mode) */}
-      {interactionMode === 'inspect' && activePlanet && (
+      {/* Detailed View (When Focused) - Center Screen */}
+      {focusedPlanet && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-40">
+            <div className="bg-black/90 border border-[#00f3ff] p-8 max-w-2xl w-full mx-10 shadow-[0_0_50px_rgba(0,243,255,0.3)] backdrop-blur-xl clip-path-polygon flex gap-8">
+                {/* Visual Representation (Circle) */}
+                <div className="w-48 h-48 rounded-full border-2 border-[#00f3ff] shadow-[0_0_20px_#00f3ff] animate-pulse relative flex items-center justify-center bg-black">
+                     <div className="text-4xl text-[#00f3ff] font-bold">{focusedPlanet.name.substring(0,2)}</div>
+                     {/* Rotating Rings */}
+                     <div className="absolute inset-0 border border-[#ff0099]/30 rounded-full animate-spin-slow" style={{ animationDuration: '10s' }}></div>
+                     <div className="absolute -inset-4 border border-[#00f3ff]/20 rounded-full animate-spin-reverse-slow" style={{ animationDuration: '15s' }}></div>
+                </div>
+                
+                {/* Info Content */}
+                <div className="flex-1 text-left">
+                    <h1 className="text-5xl font-bold text-white uppercase tracking-widest font-mono mb-2">{focusedPlanet.name}</h1>
+                    <div className="h-1 w-24 bg-[#ff0099] mb-6"></div>
+                    
+                    <div className="grid grid-cols-2 gap-4 text-sm font-mono text-[#a0a0a0]">
+                        <div>
+                            <span className="block text-[#00f3ff] text-xs">CLASSIFICATION</span>
+                            <span className="text-white text-lg">{focusedPlanet.composition}</span>
+                        </div>
+                        <div>
+                            <span className="block text-[#00f3ff] text-xs">SURFACE TEMP</span>
+                            <span className="text-white text-lg">{focusedPlanet.temp}</span>
+                        </div>
+                        <div>
+                             <span className="block text-[#00f3ff] text-xs">ORBITAL DISTANCE</span>
+                             <span className="text-white text-lg">{focusedPlanet.distance} AU</span>
+                        </div>
+                        <div>
+                             <span className="block text-[#00f3ff] text-xs">RELATIVE MASS</span>
+                             <span className="text-white text-lg">{focusedPlanet.size}x Earth</span>
+                        </div>
+                    </div>
+                    
+                    <div className="mt-8 text-xs text-[#00f3ff]/60 border-t border-[#00f3ff]/20 pt-2 flex justify-between">
+                         <span>SYSTEM DATA: ACCURATE</span>
+                         <span className="animate-pulse">/// TRANSMISSION ACTIVE ///</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+      )}
+
+      {/* Floating Hover Chart (Only in Inspect Mode AND NOT Focused) */}
+      {interactionMode === 'inspect' && activePlanet && !focusedPlanet && (
         <div 
             className="absolute z-30 pointer-events-none transition-all duration-200"
             style={{ left: cursorPos.x + 40, top: cursorPos.y - 20 }}
@@ -541,7 +999,7 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
             <div className="bg-black/90 border-l-4 border-[#00f3ff] p-4 shadow-[0_0_30px_rgba(0,243,255,0.2)] backdrop-blur-md min-w-[200px] clip-path-polygon-right">
                 <div className="flex items-center justify-between mb-2">
                     <h2 className="text-2xl font-bold text-white uppercase tracking-widest font-mono">{activePlanet.name}</h2>
-                    <div className="text-[10px] text-[#00f3ff] border border-[#00f3ff] px-1 rounded-sm">ID: {Math.floor(activePlanet.size * 100)}</div>
+                    {scanProgress > 0 && <div className="text-[#00f3ff] text-xs font-bold">{Math.floor(scanProgress)}%</div>}
                 </div>
                 
                 <div className="space-y-1 text-xs font-mono text-[#a0a0a0]">
@@ -553,32 +1011,25 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
                       <span>TEMP</span>
                       <span className="text-white">{activePlanet.temp}</span>
                    </div>
-                   <div className="flex justify-between border-b border-gray-800 pb-1">
-                      <span>DIST</span>
-                      <span className="text-white">{activePlanet.distance} AU</span>
-                   </div>
-                   <div className="flex justify-between pt-1">
-                      <span>MASS</span>
-                      <span className="text-white">{activePlanet.size.toFixed(2)}x Earth</span>
-                   </div>
                 </div>
 
-                {/* Decorative Tech UI */}
                 <div className="absolute -left-[5px] top-4 w-2 h-2 bg-[#00f3ff]"></div>
-                <div className="mt-3 h-1 w-full bg-gray-900 rounded-full overflow-hidden">
-                    <div className="h-full bg-[#00f3ff] animate-pulse w-[70%]"></div>
-                </div>
-                <div className="text-[9px] text-[#00f3ff]/60 mt-1 text-right">ANALYZING ATMOSPHERE...</div>
+                {scanProgress > 0 ? (
+                    <div className="mt-3 h-1 w-full bg-gray-900 rounded-full overflow-hidden">
+                        <div className="h-full bg-[#00f3ff] transition-all duration-75 ease-linear" style={{ width: `${scanProgress}%` }}></div>
+                    </div>
+                ) : (
+                    <div className="text-[9px] text-[#00f3ff]/60 mt-2 text-right">HOLD TO INSPECT...</div>
+                )}
             </div>
             
-            {/* Connecting Line to Cursor */}
             <div className="absolute right-full top-6 w-10 h-[1px] bg-[#00f3ff]/50"></div>
             <div className="absolute right-full top-6 w-1 h-1 bg-white rounded-full translate-x-1/2 -translate-y-1/2"></div>
         </div>
       )}
 
-      {/* Basic Label (Non-Inspect Mode, keeps existing functionality just in case) */}
-      {!activePlanet && interactionMode === 'inspect' && (
+      {/* Basic Label (Scanning...) */}
+      {!activePlanet && interactionMode === 'inspect' && !focusedPlanet && (
            <div 
              className="absolute z-30 pointer-events-none text-[#00f3ff]/50 text-xs font-mono tracking-widest"
              style={{ left: cursorPos.x + 20, top: cursorPos.y }}

@@ -26,6 +26,102 @@ const PLANETS: PlanetConfig[] = [
     { name: 'Neptune', color: 0x3333ff, size: 1.5, distance: 38, speed: 0.01, temp: '-200°C', composition: 'Ice Giant' },
 ];
 
+// --- SHADERS ---
+
+const SUN_VERTEX_SHADER = `
+varying vec2 vUv;
+varying vec3 vPosition;
+varying vec3 vLayer0;
+varying vec3 vLayer1;
+varying vec3 vLayer2;
+
+uniform float uTime;
+
+mat2 rotate(float a) {
+    float s = sin(a);
+    float c = cos(a);
+    return mat2(c, -s, s, c);
+}
+
+void main() {
+    vPosition = position;
+    vUv = uv;
+    
+    float t = uTime * 0.05;
+    
+    mat2 rot0 = rotate(t);
+    vec3 p0 = position;
+    p0.yz = rot0 * p0.yz;
+    vLayer0 = p0;
+    
+    mat2 rot1 = rotate(t * 1.5 + 10.0);
+    vec3 p1 = position;
+    p1.xz = rot1 * p1.xz;
+    vLayer1 = p1;
+    
+    mat2 rot2 = rotate(t * 2.0 + 20.0);
+    vec3 p2 = position;
+    p2.xy = rot2 * p2.xy;
+    vLayer2 = p2;
+    
+    gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+}
+`;
+
+const SUN_FRAGMENT_SHADER = `
+uniform float uTime;
+varying vec3 vPosition;
+varying vec3 vLayer0;
+varying vec3 vLayer1;
+varying vec3 vLayer2;
+
+// Pseudo-random hash
+float hash(vec3 p) {
+    p = fract(p * 0.3183099 + .1);
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
+// 3D Noise
+float noise(vec3 x) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
+                   mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+                   mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+
+// Fractal Brownian Motion
+float fbm(vec3 p) {
+    float v = 0.0;
+    float a = 0.5;
+    vec3 shift = vec3(100);
+    for (int i = 0; i < 4; ++i) {
+        v += a * noise(p);
+        p = p * 2.0 + shift;
+        a *= 0.5;
+    }
+    return v;
+}
+
+void main() {
+    // Mix noise layers for dynamic plasma
+    float brightness = fbm(vLayer0 * 3.0) + fbm(vLayer1 * 3.0) + fbm(vLayer2 * 3.0);
+    brightness = brightness * 0.4 + 0.2;
+    
+    vec3 orange = vec3(1.0, 0.4, 0.0);
+    vec3 yellow = vec3(1.0, 0.9, 0.4);
+    vec3 red = vec3(0.5, 0.0, 0.0);
+    
+    vec3 col = mix(red, orange, brightness);
+    col = mix(col, yellow, smoothstep(0.85, 1.3, brightness));
+    
+    gl_FragColor = vec4(col, 1.0);
+}
+`;
+
 export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -69,10 +165,10 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     const pointer = new THREE.Vector2();
 
     // --- LIGHTING ---
-    const ambientLight = new THREE.AmbientLight(0x333333);
+    const ambientLight = new THREE.AmbientLight(0x222222);
     scene.add(ambientLight);
 
-    const sunLight = new THREE.PointLight(0xffffff, 2.5, 150);
+    const sunLight = new THREE.PointLight(0xffaa00, 3.0, 150);
     sunLight.position.set(0, 0, 0);
     scene.add(sunLight);
     
@@ -181,29 +277,36 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     const solarSystem = new THREE.Group();
     scene.add(solarSystem);
 
-    // Enhanced Sun
+    // DYNAMIC SUN
     const sunGeo = new THREE.SphereGeometry(2.5, 64, 64);
-    const sunMat = new THREE.MeshBasicMaterial({ color: 0xffdd00 });
+    const sunUniforms = {
+        uTime: { value: 0 }
+    };
+    const sunMat = new THREE.ShaderMaterial({
+        uniforms: sunUniforms,
+        vertexShader: SUN_VERTEX_SHADER,
+        fragmentShader: SUN_FRAGMENT_SHADER
+    });
     const sun = new THREE.Mesh(sunGeo, sunMat);
     
-    // Sun Outer Glow
-    const sunGlowGeo = new THREE.SphereGeometry(3.5, 64, 64);
+    // Sun Outer Glow (Dynamic)
+    const sunGlowGeo = new THREE.SphereGeometry(3.2, 64, 64);
     const sunGlowMat = new THREE.MeshBasicMaterial({ 
-        color: 0xffaa00, 
+        color: 0xff6600, 
         transparent: true, 
-        opacity: 0.4, 
+        opacity: 0.3, 
         side: THREE.BackSide,
         blending: THREE.AdditiveBlending
     });
     const sunGlow = new THREE.Mesh(sunGlowGeo, sunGlowMat);
     sun.add(sunGlow);
     
-    // Sun Inner Corona
-    const sunCoronaGeo = new THREE.SphereGeometry(2.8, 64, 64);
+    // Sun Inner Corona (Dynamic)
+    const sunCoronaGeo = new THREE.SphereGeometry(2.7, 64, 64);
     const sunCoronaMat = new THREE.MeshBasicMaterial({
-        color: 0xff8800,
+        color: 0xffcc00,
         transparent: true,
-        opacity: 0.6,
+        opacity: 0.5,
         side: THREE.BackSide,
         blending: THREE.AdditiveBlending
     });
@@ -250,76 +353,162 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
     
     // Texture Generation Helper
     const createPlanetTexture = (data: PlanetConfig) => {
+        const size = 1024; // Resolution for detail
         const canvas = document.createElement('canvas');
-        canvas.width = 512;
-        canvas.height = 512;
+        canvas.width = size;
+        canvas.height = size;
         const ctx = canvas.getContext('2d');
         if (!ctx) return null;
 
-        const c = new THREE.Color(data.color);
+        const baseColor = new THREE.Color(data.color);
         
-        // Base color with gradient
-        const grd = ctx.createRadialGradient(256, 256, 100, 256, 256, 512);
-        grd.addColorStop(0, '#' + c.getHexString());
-        grd.addColorStop(1, '#' + c.clone().multiplyScalar(0.5).getHexString());
-        ctx.fillStyle = grd;
-        ctx.fillRect(0,0,512,512);
+        // Base fill
+        ctx.fillStyle = '#' + baseColor.getHexString();
+        ctx.fillRect(0, 0, size, size);
 
-        // Procedural Details
         if (data.composition === 'Terrestrial') {
-            // Craters / Noise
-            for(let i=0; i<400; i++) {
-                const x = Math.random() * 512;
-                const y = Math.random() * 512;
-                const size = Math.random() * 10 + 2;
-                ctx.fillStyle = `rgba(0,0,0,${Math.random() * 0.15})`;
-                ctx.beginPath();
-                ctx.arc(x, y, size, 0, Math.PI*2);
-                ctx.fill();
-            }
-            if (data.name === 'Earth') {
-                // Continents (Green/Brown hints)
-                 for(let i=0; i<40; i++) {
-                    const x = Math.random() * 512;
-                    const y = Math.random() * 512;
-                    const size = Math.random() * 100 + 40;
-                    ctx.fillStyle = `rgba(50,150,50,${Math.random() * 0.4})`;
-                    ctx.beginPath();
-                    ctx.arc(x, y, size, 0, Math.PI*2);
-                    ctx.fill();
-                }
-                 // Cloud cover
-                 for(let i=0; i<60; i++) {
-                    const x = Math.random() * 512;
-                    const y = Math.random() * 512;
-                    const size = Math.random() * 60 + 20;
-                    ctx.fillStyle = `rgba(255,255,255,${Math.random() * 0.25})`;
-                    ctx.beginPath();
-                    ctx.arc(x, y, size, 0, Math.PI*2);
-                    ctx.fill();
-                }
-            }
-        } else {
-            // Gas/Ice Giants (Banding)
-            for(let i=0; i<512; i+=4) {
-                const opacity = Math.abs(Math.sin(i * 0.02 + Math.random()*0.1)) * 0.2;
-                ctx.fillStyle = `rgba(0,0,0,${opacity})`;
-                ctx.fillRect(0, i, 512, 4);
+            // 1. Surface Texturing (Noise Rectangles)
+            for(let i=0; i<4000; i++) {
+                const x = Math.random() * size;
+                const y = Math.random() * size;
+                const w = Math.random() * 8 + 4;
+                const h = Math.random() * 4 + 2;
                 
-                // Thin light bands
-                if(i % 32 === 0) {
-                     ctx.fillStyle = `rgba(255,255,255,0.05)`;
-                     ctx.fillRect(0, i, 512, 2);
+                // Color Variation
+                const shade = (Math.random() - 0.5) * 0.15;
+                const col = baseColor.clone().offsetHSL(0, 0, shade);
+                ctx.fillStyle = '#' + col.getHexString();
+                ctx.globalAlpha = 0.25;
+                ctx.fillRect(x, y, w, h);
+            }
+            ctx.globalAlpha = 1.0;
+
+            // 2. Planet Specific Features
+            if (data.name === 'Earth') {
+                // Procedural Continents (Green/Brown Blobs)
+                for(let i=0; i<30; i++) {
+                    const cx = Math.random() * size;
+                    const cy = Math.random() * size;
+                    const r = Math.random() * 120 + 30;
+                    
+                    // Irregular shape via vertex path
+                    ctx.beginPath();
+                    for(let j=0; j<=12; j++) {
+                        const angle = (j/12) * Math.PI * 2;
+                        const radius = r + (Math.random() - 0.5) * 50;
+                        const px = cx + Math.cos(angle) * radius;
+                        const py = cy + Math.sin(angle) * radius;
+                        if (j===0) ctx.moveTo(px, py);
+                        else ctx.lineTo(px, py);
+                    }
+                    ctx.closePath();
+                    // Mix of Land colors
+                    ctx.fillStyle = Math.random() > 0.4 ? '#2e8b57' : '#8b4513';
+                    ctx.fill();
+                }
+
+                // Clouds (White Semi-transparent Blobs)
+                for(let i=0; i<150; i++) {
+                    const cx = Math.random() * size;
+                    const cy = Math.random() * size;
+                    const r = Math.random() * 50 + 10;
+                    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, r, 0, Math.PI*2);
+                    ctx.fill();
+                }
+            } else {
+                // Craters for Mars, Mercury, etc.
+                const craterCount = data.name === 'Mercury' ? 600 : (data.name === 'Mars' ? 350 : 80);
+                
+                // Dust overlay for Mars
+                if (data.name === 'Mars') {
+                     ctx.fillStyle = 'rgba(180, 60, 20, 0.1)';
+                     ctx.fillRect(0,0,size,size);
+                }
+
+                for(let i=0; i<craterCount; i++) {
+                    const cx = Math.random() * size;
+                    const cy = Math.random() * size;
+                    const r = Math.random() * (data.name === 'Mars' ? 12 : 6) + 3;
+                    
+                    // Crater shadow (Rim)
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, r, 0, Math.PI*2);
+                    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+                    ctx.fill();
+
+                    // Inner crater floor (Slightly darker than base, shifted)
+                    ctx.beginPath();
+                    ctx.arc(cx + r*0.15, cy + r*0.15, r * 0.85, 0, Math.PI*2);
+                    ctx.fillStyle = '#' + baseColor.clone().offsetHSL(0, 0, -0.05).getHexString();
+                    ctx.fill();
                 }
             }
-            // Storms
+        } else if (data.composition === 'Gas Giant' || data.composition === 'Ice Giant') {
+            // Enhanced Banding
+            // Iterate vertical pixels to create smooth bands modulated by noise
+            for(let y=0; y<size; y++) {
+                const ny = y / size;
+                
+                // Base Banding pattern
+                // Use sine waves with different frequencies for "stripes"
+                let intensity = 0.5 + 0.5 * Math.sin(ny * Math.PI * (data.name === 'Jupiter' ? 12 : 24));
+                
+                // Add Turbulence/Noise to bands
+                // Simple pseudo-noise: sin(y * freq) * cos(y * freq2)
+                const turbulence = Math.sin(y * 0.02) * Math.cos(y * 0.05) * 0.2;
+                intensity += turbulence;
+                
+                const col = baseColor.clone();
+                
+                if (data.name === 'Jupiter') {
+                    // Jupiter specific palette: Beige/White/Brown
+                    // Toggle base tone based on band position
+                    if (Math.sin(ny * 30 + Math.sin(ny*10)*2) > 0) {
+                        col.setHex(0xd8ca9d); // Beige-ish
+                    } else {
+                        col.setHex(0xa59186); // Brown-ish
+                    }
+                    // Lighten based on intensity
+                    col.lerp(new THREE.Color(0xffffff), intensity * 0.4);
+                } else if (data.name === 'Saturn') {
+                     // Gold/Yellow variations
+                     col.offsetHSL(0, 0, intensity * 0.15);
+                } else {
+                    // Ice Giants: Subtle bands
+                     col.offsetHSL(0, 0, intensity * 0.08);
+                }
+
+                ctx.fillStyle = '#' + col.getHexString();
+                ctx.fillRect(0, y, size, 1);
+            }
+            
+            // Great Red Spot for Jupiter
             if (data.name === 'Jupiter') {
-                 ctx.fillStyle = 'rgba(120,40,40,0.3)';
-                 ctx.beginPath();
-                 ctx.ellipse(350, 300, 70, 35, 0, 0, Math.PI*2);
-                 ctx.fill();
+                const spotX = size * 0.7;
+                const spotY = size * 0.65;
+                const rx = 90;
+                const ry = 45;
+                
+                // Draw layered ellipses for the storm
+                for(let i=0; i<12; i++) {
+                    ctx.beginPath();
+                    ctx.ellipse(spotX, spotY, rx - i*5, ry - i*3, 0.1, 0, Math.PI*2);
+                    // Vary color: Dark Red vs Orange
+                    ctx.fillStyle = i % 2 === 0 ? 'rgba(160, 50, 40, 0.15)' : 'rgba(200, 100, 60, 0.15)';
+                    ctx.fill();
+                    
+                    // Swirl lines
+                    if (i % 3 === 0) {
+                        ctx.strokeStyle = 'rgba(80, 20, 20, 0.1)';
+                        ctx.lineWidth = 2;
+                        ctx.stroke();
+                    }
+                }
             }
         }
+
         return new THREE.CanvasTexture(canvas);
     };
 
@@ -631,10 +820,19 @@ export const VoxelCanvas: React.FC<VoxelCanvasProps> = ({ onReady }) => {
       // Environment Rotation
       galaxy.rotation.y = time * 0.01;
       
-      // Animate Sun Glow
+      // Update Sun Shader Time
+      sunUniforms.uTime.value = time;
+      
+      // Animate Sun Glows
       if (sunGlow) {
           const scale = 1 + Math.sin(time * 2) * 0.02;
           sunGlow.scale.set(scale, scale, scale);
+          sunGlow.rotation.z -= delta * 0.05;
+      }
+      if (sunCorona) {
+          const scale = 1 + Math.cos(time * 1.5) * 0.03;
+          sunCorona.scale.set(scale, scale, scale);
+          sunCorona.rotation.z += delta * 0.1;
       }
       
       // Animate Asteroids
